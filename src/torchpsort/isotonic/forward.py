@@ -1,52 +1,36 @@
+from functools import lru_cache
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-_MASK_CACHE: dict[tuple[torch.device, int], Tensor] = {}
-_COUNT_JK_CACHE: dict[tuple[torch.device, torch.dtype, int], Tensor] = {}
-_COUNTS_CACHE: dict[tuple[torch.device, torch.dtype, int], Tensor] = {}
 
-
+@lru_cache(maxsize=16)
 def _get_mask(device: torch.device, p: int) -> Tensor:
-    key = (device, p)
-    mask = _MASK_CACHE.get(key)
-    if mask is None:
-        mask = torch.ones(p, p, device=device, dtype=torch.bool).triu_()
-        _MASK_CACHE[key] = mask
-
-    return mask
+    return torch.ones(p, p, device=device, dtype=torch.bool).triu_()
 
 
+@lru_cache(maxsize=16)
 def _get_count_jk(
     device: torch.device,
     dtype: torch.dtype,
     p: int,
 ) -> Tensor:
-    key = (device, dtype, p)
-    count = _COUNT_JK_CACHE.get(key)
-    if count is None:
-        # Compute the length of each interval [j, k].
-        idx = torch.arange(p, device=device, dtype=dtype)
-        # count_jk[j, k] = k - j + 1
-        count = idx[None, :] - idx[:, None]
-        count.add_(1)
-        _COUNT_JK_CACHE[key] = count
+    idx = torch.arange(p, device=device, dtype=dtype)
+    # count_jk[j, k] = k - j + 1
+    count = idx[None, :] - idx[:, None]
+    count.add_(1)
 
     return count
 
 
+@lru_cache(maxsize=16)
 def _get_counts(
     device: torch.device,
     dtype: torch.dtype,
     p: int,
 ) -> Tensor:
-    key = (device, dtype, p)
-    counts = _COUNTS_CACHE.get(key)
-    if counts is None:
-        counts = torch.arange(p, 0, -1, device=device, dtype=dtype)
-        _COUNTS_CACHE[key] = counts
-
-    return counts
+    return torch.arange(p, 0, -1, device=device, dtype=dtype)
 
 
 def _isotonic_l2_forward_dense(x: Tensor) -> Tensor:
@@ -114,13 +98,13 @@ def _isotonic_l2_forward_streaming(x: Tensor) -> Tensor:
     dtype = x.dtype
     sol = torch.full_like(x, -float("inf"))
 
-    # Compute prefix sums for interval sum queries.
+    # Compute prefix sums for interval sum queries
     x_cumsum = F.pad(torch.cumsum(x, dim=1), (1, 0))
 
-    # Interval lengths for a fixed right endpoint k.
+    # Interval lengths for a fixed right endpoint k
     counts = _get_counts(device, dtype, p)
     for k in range(p):
-        # Compute interval means ending at k.
+        # Compute interval means ending at k
         interval_values = x_cumsum[:, (k + 1) : (k + 2)] - x_cumsum[:, : (k + 1)]
         count_jk = counts[(p - k - 1) :]
         interval_values.div_(count_jk)
@@ -138,12 +122,12 @@ def _isotonic_kl_forward_streaming(x: Tensor, w: Tensor) -> Tensor:
     _, p = x.shape
     sol = torch.full_like(x, -float("inf"))
 
-    # Running log-sum-exp values for intervals ending at current k.
+    # Running log-sum-exp values for intervals ending at current k
     lse_x = x.clone()
     lse_w = w.clone()
     for k in range(p):
         if k > 0:
-            # Update log-sum-exp values for intervals ending at k.
+            # Update log-sum-exp values for intervals ending at k
             torch.logaddexp(lse_x[:, :k], x[:, k : (k + 1)], out=lse_x[:, :k])
             torch.logaddexp(lse_w[:, :k], w[:, k : (k + 1)], out=lse_w[:, :k])
 
@@ -163,7 +147,7 @@ def _should_use_dense(x: Tensor) -> bool:
     if x.device.type != "cuda":
         return False
 
-    # Approximate peak memory used by dense kernels.
+    # Approximate peak memory used by dense kernels
     batch_size, p = x.shape
     estimated = 20 * batch_size * p * p * x.element_size()
     free, _ = torch.cuda.mem_get_info(x.device)
