@@ -11,5 +11,5 @@ Fast, differentiable sorting and ranking in **pure PyTorch without C++ or CUDA**
 pip install torchpsort
 ```
 
-> [!CAUTION]
-> **Do not use `torch.compile`** with these functions. Because the implementation uses a sequential Python loop over the sequence length ($p$) to guarantee $O(Bp)$ memory efficiency, `torch.compile` will cause a graph compilation explosion for large sequences.
+> [!NOTE]
+> The streaming CPU implementation is intended to run in eager mode. Because it relies on a sequential Python loop over the sequence length (`p`) to achieve `O(Bp)` memory usage, `torch.compile` may introduce substantial compilation overhead for large sequences. The GPU chunked implementation, however, remains compatible with `torch.compile`.
