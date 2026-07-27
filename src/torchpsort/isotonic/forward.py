@@ -4,24 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-
-@lru_cache(maxsize=16)
-def _get_mask(device: torch.device, p: int) -> Tensor:
-    return torch.ones(p, p, device=device, dtype=torch.bool).triu_()
-
-
-@lru_cache(maxsize=16)
-def _get_count_jk(
-    device: torch.device,
-    dtype: torch.dtype,
-    p: int,
-) -> Tensor:
-    idx = torch.arange(p, device=device, dtype=dtype)
-    # count_jk[j, k] = k - j + 1
-    count = idx[None, :] - idx[:, None]
-    count.add_(1)
-
-    return count
+_TARGET_CHUNK_BYTES = 64 * 1024 * 1024
 
 
 @lru_cache(maxsize=16)
@@ -33,63 +16,108 @@ def _get_counts(
     return torch.arange(p, 0, -1, device=device, dtype=dtype)
 
 
-def _isotonic_l2_forward_dense(x: Tensor) -> Tensor:
-    _, p = x.shape
+@lru_cache(maxsize=16)
+def _get_idxs(
+    device: torch.device,
+    dtype: torch.dtype,
+    p: int,
+) -> Tensor:
+    return torch.arange(p, device=device, dtype=dtype)
+
+
+@lru_cache(maxsize=16)
+def _get_chunk_size(batch_size: int, p: int, element_size: int) -> int:
+    chunk = _TARGET_CHUNK_BYTES // (max(1, batch_size * p * element_size))
+    chunk = max(32, min(chunk, p))
+    return (chunk // 32) * 32
+
+
+def _isotonic_l2_forward_chunked(x: Tensor) -> Tensor:
+    batch_size, p = x.shape
     device = x.device
     dtype = x.dtype
-    mask = _get_mask(device, p)
+    chunk_size = _get_chunk_size(batch_size, p, x.element_size())
 
-    # Compute interval sums for all pairs (j <= k)
-    pad_cumsum = F.pad(torch.cumsum(x, dim=1), (1, 0))  # (batch_size, p + 1)
+    idx = _get_idxs(device, dtype, p)
+    pad_cumsum = F.pad(torch.cumsum(x, dim=1), (1, 0))
+    sol = torch.full((batch_size, p), float("inf"), device=device, dtype=dtype)
 
-    # interval_values[b, j, k] = sum(x[b, j : k+1])
-    interval_values = pad_cumsum[:, None, 1:] - pad_cumsum[:, :-1, None]
+    interval_buf = torch.empty((batch_size, chunk_size, p), device=device, dtype=dtype)
+    count_buf = torch.empty((chunk_size, p), device=device, dtype=dtype)
+    invalid_buf = torch.empty((1, chunk_size, p), device=device, dtype=torch.bool)
 
-    # Compute the length of each interval [j, k].
-    count_jk = _get_count_jk(device, dtype, p)
+    for j0 in range(0, p, chunk_size):
+        j1 = min(j0 + chunk_size, p)
+        cs = j1 - j0
 
-    # interval_values[b, j, k] = mean of interval [j, k]
-    interval_values.div_(count_jk)
+        cur_interval = interval_buf[:, :cs, :]
+        cur_count = count_buf[:cs, :]
+        cur_invalid = invalid_buf[:, :cs, :]
 
-    # Mask out mathematically invalid intervals (where start j > end k).
-    interval_values.masked_fill_(~mask, -float("inf"))
+        cur_interval.copy_(pad_cumsum[:, None, 1:].expand(batch_size, cs, p))
+        cur_interval.sub_(pad_cumsum[:, j0:j1, None])
 
-    # Suffix maximums: U[b, j, i] = max_{k >= i} interval_values[b, j, k]
-    U = torch.flip(
-        torch.cummax(torch.flip(interval_values, dims=[2]), dim=2)[0], dims=[2]
-    )
-    U.masked_fill_(~mask, float("inf"))
+        cur_count.copy_(idx[None, :])
+        cur_count.sub_(idx[j0:j1, None])
+        cur_count.add_(1)
 
-    # Prefix minimums: sol[b, i] = min_{j <= i} U[b, j, i]
-    return torch.min(U, dim=1)[0]
+        cur_interval.div_(cur_count)
+
+        cur_invalid.copy_(idx[None, :] < idx[j0:j1, None])
+        cur_interval.masked_fill_(cur_invalid, -float("inf"))
+
+        U = torch.flip(
+            torch.cummax(torch.flip(cur_interval, dims=[2]), dim=2)[0], dims=[2]
+        )
+        U.masked_fill_(cur_invalid, float("inf"))
+
+        chunk_sol = torch.min(U, dim=1)[0]
+        torch.minimum(sol, chunk_sol, out=sol)
+
+    return sol
 
 
-def _isotonic_kl_forward_dense(x: Tensor, w: Tensor) -> Tensor:
-    _, p = x.shape
+def _isotonic_kl_forward_chunked(x: Tensor, w: Tensor) -> Tensor:
+    batch_size, p = x.shape
     device = x.device
-    mask = _get_mask(device, p)
+    dtype = x.dtype
+    chunk_size = _get_chunk_size(batch_size, p, x.element_size())
 
-    # Log-sum-exp for x across all intervals (j <= k)
-    interval_values = x[:, None, :].expand(-1, p, -1).clone()
-    interval_values.masked_fill_(~mask, -float("inf"))
-    torch.logcumsumexp(interval_values, dim=2, out=interval_values)
+    idx = _get_idxs(device, dtype, p)
+    sol = torch.full((batch_size, p), float("inf"), device=device, dtype=dtype)
 
-    # Log-sum-exp for w across all intervals (j <= k)
-    lse_w = w[:, None, :].expand(-1, p, -1).clone()
-    lse_w.masked_fill_(~mask, -float("inf"))
-    torch.logcumsumexp(lse_w, dim=2, out=lse_w)
+    interval_buf = torch.empty((batch_size, chunk_size, p), device=device, dtype=dtype)
+    lse_w_buf = torch.empty((batch_size, chunk_size, p), device=device, dtype=dtype)
+    invalid_buf = torch.empty((1, chunk_size, p), device=device, dtype=torch.bool)
 
-    # Compute interval objective values: (batch_size, p, p)
-    interval_values.sub_(lse_w)
+    for j0 in range(0, p, chunk_size):
+        j1 = min(j0 + chunk_size, p)
+        cs = j1 - j0
 
-    # Suffix maximums: U[b, j, i] = max_{k >= i} interval_values[b, j, k]
-    U = torch.flip(
-        torch.cummax(torch.flip(interval_values, dims=[2]), dim=2)[0], dims=[2]
-    )
-    U.masked_fill_(~mask, float("inf"))
+        cur_invalid = invalid_buf[:, :cs, :]
+        cur_invalid.copy_(idx[None, :] < idx[j0:j1, None])
 
-    # Prefix minimums: sol[b, i] = min_{j <= i} U[b, j, i]
-    return torch.min(U, dim=1)[0]
+        cur_interval = interval_buf[:, :cs, :]
+        cur_interval.copy_(x[:, None, :].expand(batch_size, cs, p))
+        cur_interval.masked_fill_(cur_invalid, -float("inf"))
+        torch.logcumsumexp(cur_interval, dim=2, out=cur_interval)
+
+        cur_w = lse_w_buf[:, :cs, :]
+        cur_w.copy_(w[:, None, :].expand(batch_size, cs, p))
+        cur_w.masked_fill_(cur_invalid, -float("inf"))
+        torch.logcumsumexp(cur_w, dim=2, out=cur_w)
+
+        cur_interval.sub_(cur_w)
+
+        U = torch.flip(
+            torch.cummax(torch.flip(cur_interval, dims=[2]), dim=2)[0], dims=[2]
+        )
+        U.masked_fill_(cur_invalid, float("inf"))
+
+        chunk_sol = torch.min(U, dim=1)[0]
+        torch.minimum(sol, chunk_sol, out=sol)
+
+    return sol
 
 
 def _isotonic_l2_forward_streaming(x: Tensor) -> Tensor:
@@ -143,25 +171,15 @@ def _isotonic_kl_forward_streaming(x: Tensor, w: Tensor) -> Tensor:
     return sol
 
 
-def _should_use_dense(x: Tensor) -> bool:
-    if x.device.type != "cuda":
-        return False
-
-    # Approximate peak memory used by dense kernels
-    batch_size, p = x.shape
-    estimated = 20 * batch_size * p * p * x.element_size()
-    free, _ = torch.cuda.mem_get_info(x.device)
-
-    return estimated <= free
-
-
 def isotonic_l2_forward(x: Tensor) -> Tensor:
-    if _should_use_dense(x):
-        return _isotonic_l2_forward_dense(x)
-    return _isotonic_l2_forward_streaming(x)
+    if x.device.type == "cpu":
+        return _isotonic_l2_forward_streaming(x)
+
+    return _isotonic_l2_forward_chunked(x)
 
 
 def isotonic_kl_forward(x: Tensor, w: Tensor) -> Tensor:
-    if _should_use_dense(x):
-        return _isotonic_kl_forward_dense(x, w)
-    return _isotonic_kl_forward_streaming(x, w)
+    if x.device.type == "cpu":
+        return _isotonic_kl_forward_streaming(x, w)
+
+    return _isotonic_kl_forward_chunked(x, w)
