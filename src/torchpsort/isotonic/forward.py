@@ -58,20 +58,29 @@ def _isotonic_l2_forward_chunked(x: Tensor) -> Tensor:
 
         # Mark invalid intervals (j > k)
         cur_invalid.copy_(idx[:, None] > idx_k[None, :])
+        # Compute interval sums using prefix sums
         cur_interval.copy_(
             pad_cumsum[:, None, k0 + 1 : k1 + 1].expand(batch_size, p, cs)
         )
         cur_interval.sub_(pad_cumsum[:, :p, None])
+
+        # Compute interval lengths
         cur_count.copy_(idx_k[None, :])
         cur_count.sub_(idx[:, None])
         cur_count.add_(1)
 
+        # Compute valid interval means
         cur_interval.div_(cur_count)
         cur_interval.masked_fill_(cur_invalid, float("inf"))
-        prefix_min = torch.cummin(cur_interval, dim=1)[0]
 
+        # Compute prefix minimums along the left endpoint dimension
+        prefix_min = torch.cummin(cur_interval, dim=1).values
+
+        # Compute chunk maximums over right endpoints
         prefix_min.masked_fill_(cur_invalid, -float("inf"))
-        chunk_sol = torch.max(prefix_min, dim=2)[0]
+
+        # Update global solution with chunk maximums
+        chunk_sol = torch.max(prefix_min, dim=2).values
         torch.maximum(sol, chunk_sol, out=sol)
 
     return sol
@@ -117,12 +126,12 @@ def _isotonic_kl_forward_chunked(x: Tensor, w: Tensor) -> Tensor:
 
         # Compute suffix maximums for each left endpoint
         U = torch.flip(
-            torch.cummax(torch.flip(cur_interval, dims=[2]), dim=2)[0], dims=[2]
+            torch.cummax(torch.flip(cur_interval, dims=[2]), dim=2).values, dims=[2]
         )
         U.masked_fill_(cur_invalid, float("inf"))
 
         # Update global solution with chunk minimums
-        chunk_sol = torch.min(U, dim=1)[0]
+        chunk_sol = torch.min(U, dim=1).values
         torch.minimum(sol, chunk_sol, out=sol)
 
     return sol
