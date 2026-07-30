@@ -40,46 +40,39 @@ def _isotonic_l2_forward_chunked(x: Tensor) -> Tensor:
 
     idx = _get_idxs(device, dtype, p)
     pad_cumsum = F.pad(torch.cumsum(x, dim=1), (1, 0))
-    sol = torch.full((batch_size, p), float("inf"), device=device, dtype=dtype)
+    sol = torch.full((batch_size, p), -float("inf"), device=device, dtype=dtype)
 
-    interval_buf = torch.empty((batch_size, chunk_size, p), device=device, dtype=dtype)
-    count_buf = torch.empty((chunk_size, p), device=device, dtype=dtype)
-    invalid_buf = torch.empty((1, chunk_size, p), device=device, dtype=torch.bool)
+    interval_buf = torch.empty((batch_size, p, chunk_size), device=device, dtype=dtype)
+    count_buf = torch.empty((p, chunk_size), device=device, dtype=dtype)
+    invalid_buf = torch.empty((p, chunk_size), device=device, dtype=torch.bool)
 
-    # Process left endpoints in chunks
-    for j0 in range(0, p, chunk_size):
-        j1 = min(j0 + chunk_size, p)
-        cs = j1 - j0
+    # Process right endpoints in chunks
+    for k0 in range(0, p, chunk_size):
+        k1 = min(k0 + chunk_size, p)
+        cs = k1 - k0
 
-        cur_interval = interval_buf[:, :cs, :]
-        cur_count = count_buf[:cs, :]
-        cur_invalid = invalid_buf[:, :cs, :]
+        cur_interval = interval_buf[:, :, :cs]
+        cur_count = count_buf[:, :cs]
+        cur_invalid = invalid_buf[:, :cs]
+        idx_k = idx[k0:k1]
 
         # Mark invalid intervals (j > k)
-        cur_invalid.copy_(idx[None, :] < idx[j0:j1, None])
-
-        # Compute interval sums using prefix sums
-        cur_interval.copy_(pad_cumsum[:, None, 1:].expand(batch_size, cs, p))
-        cur_interval.sub_(pad_cumsum[:, j0:j1, None])
-
-        # Compute interval lengths
-        cur_count.copy_(idx[None, :])
-        cur_count.sub_(idx[j0:j1, None])
+        cur_invalid.copy_(idx[:, None] > idx_k[None, :])
+        cur_interval.copy_(
+            pad_cumsum[:, None, k0 + 1 : k1 + 1].expand(batch_size, p, cs)
+        )
+        cur_interval.sub_(pad_cumsum[:, :p, None])
+        cur_count.copy_(idx_k[None, :])
+        cur_count.sub_(idx[:, None])
         cur_count.add_(1)
 
-        # Compute valid interval means
         cur_interval.div_(cur_count)
-        cur_interval.masked_fill_(cur_invalid, -float("inf"))
+        cur_interval.masked_fill_(cur_invalid, float("inf"))
+        prefix_min = torch.cummin(cur_interval, dim=1)[0]
 
-        # Compute suffix maximums for each left endpoint
-        U = torch.flip(
-            torch.cummax(torch.flip(cur_interval, dims=[2]), dim=2)[0], dims=[2]
-        )
-        U.masked_fill_(cur_invalid, float("inf"))
-
-        # Update global solution with chunk minimums
-        chunk_sol = torch.min(U, dim=1)[0]
-        torch.minimum(sol, chunk_sol, out=sol)
+        prefix_min.masked_fill_(cur_invalid, -float("inf"))
+        chunk_sol = torch.max(prefix_min, dim=2)[0]
+        torch.maximum(sol, chunk_sol, out=sol)
 
     return sol
 
