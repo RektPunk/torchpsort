@@ -2,7 +2,7 @@
   <img src="https://capsule-render.vercel.app/api?type=transparent&fontColor=0047AB&text=torchpsort&height=120&fontSize=80">
 </div>
 
-Fast, differentiable sorting and ranking in **pure PyTorch without C++ or CUDA**. This is a lightweight implementation of [Fast Differentiable Sorting and Ranking (Blondel et al.)](https://arxiv.org/abs/2002.08871) and inspired by [torchsort](https://github.com/teddykoker/torchsort). Unlike the [torchsort](https://github.com/teddykoker/torchsort), this version contains **no C++ or CUDA extensions**, making it easy to install and portable across platforms. While the original C++/CUDA implementation may have a performance edge for extremely large batch sizes, this pure PyTorch version is optimized to be efficient for standard deep learning workflows. Try it here:
+Fast, differentiable sorting and ranking **without C++ or CUDA**. This is a lightweight implementation of [Fast Differentiable Sorting and Ranking (Blondel et al.)](https://arxiv.org/abs/2002.08871) and inspired by [torchsort](https://github.com/teddykoker/torchsort). Unlike [torchsort](https://github.com/teddykoker/torchsort), this version contains **no C++ or CUDA extensions**, making it easy to install and portable across platforms. While the original C++/CUDA implementation may have a performance edge for extremely large batch sizes, this Python-native version is optimized to be efficient for standard deep learning workflows. Try it here:
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RektPunk/torchpsort/blob/main/examples/notebook.ipynb)
 
 ## Installation
@@ -10,6 +10,3 @@ Fast, differentiable sorting and ranking in **pure PyTorch without C++ or CUDA**
 ```bash
 pip install torchpsort
 ```
-
-> [!NOTE]
-> The streaming CPU implementation is intended to run in eager mode. Because it relies on a sequential Python loop over the sequence length (`p`) to achieve `O(Bp)` memory usage, `torch.compile` may introduce substantial compilation overhead for large sequences. The GPU chunked implementation, however, remains compatible with `torch.compile`.
