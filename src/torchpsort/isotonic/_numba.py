@@ -31,19 +31,20 @@
 #  DAMAGE.
 
 import numpy as np
-from numba import njit, prange
+from numba import jit, prange
 
 
-@njit(parallel=True, cache=True)
+@jit(cache=True, nogil=True, boundscheck=False, fastmath=True, parallel=True)
 def l2_forward(x: np.ndarray, sol: np.ndarray) -> None:
     batch_size, p = x.shape
     for b in prange(batch_size):
-        target = np.arange(p)
+        target = np.empty(p, np.int64)
         sums = np.empty(p, dtype=x.dtype)
-        counts = np.ones(p, dtype=x.dtype)
+        counts = np.ones(p, np.int64)
         for i in range(p):
             sol[b, i] = x[b, i]
             sums[i] = x[b, i]
+            target[i] = i
 
         i = 0
         while i < p:
@@ -77,24 +78,26 @@ def l2_forward(x: np.ndarray, sol: np.ndarray) -> None:
             i = k
 
 
-@njit(cache=True)
-def _log_add_exp(x: float, y: float) -> float:
-    larger = max(x, y)
-    smaller = min(x, y)
-    return larger + np.log1p(np.exp(smaller - larger))
+@jit(fastmath=True, inline="always")
+def _log_add_exp(x, y):
+    if x > y:
+        return x + np.log1p(np.exp(y - x))
+    else:
+        return y + np.log1p(np.exp(x - y))
 
 
-@njit(parallel=True, cache=True)
+@jit(cache=True, nogil=True, boundscheck=False, fastmath=True, parallel=True)
 def kl_forward(x: np.ndarray, w: np.ndarray, sol: np.ndarray) -> None:
     batch_size, p = x.shape
     for b in prange(batch_size):
-        target = np.arange(p)
+        target = np.empty(p, np.int64)
         lse_x = np.empty(p, dtype=x.dtype)
         lse_w = np.empty(p, dtype=x.dtype)
         for i in range(p):
             sol[b, i] = x[b, i] - w[b, i]
             lse_x[i] = x[b, i]
             lse_w[i] = w[b, i]
+            target[i] = i
 
         i = 0
         while i < p:
@@ -104,12 +107,12 @@ def kl_forward(x: np.ndarray, w: np.ndarray, sol: np.ndarray) -> None:
             if sol[b, i] > sol[b, k]:
                 i = k
                 continue
-            cur_lse_x = float(lse_x[i])
-            cur_lse_w = float(lse_w[i])
+            cur_lse_x = lse_x[i]
+            cur_lse_w = lse_w[i]
             while True:
                 prev_y = sol[b, k]
-                cur_lse_x = _log_add_exp(cur_lse_x, float(lse_x[k]))
-                cur_lse_w = _log_add_exp(cur_lse_w, float(lse_w[k]))
+                cur_lse_x = _log_add_exp(cur_lse_x, lse_x[k])
+                cur_lse_w = _log_add_exp(cur_lse_w, lse_w[k])
                 k = target[k] + 1
                 if k == p or prev_y > sol[b, k]:
                     sol[b, i] = cur_lse_x - cur_lse_w

@@ -1,6 +1,6 @@
 [project]
 name = "torchpsort"
-version = "0.1.7"
+version = "0.1.8"
 description = "Fast, differentiable sorting in pure PyTorch without C++ or CUDA"
 readme = "README.md"
 authors = [
@@ -12,6 +12,7 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.4.0",
+    "numba>=0.61",
 ]
 
 [project.urls]
@@ -19,7 +20,6 @@ repository = "https://github.com/RektPunk/torchpsort"
 
 [dependency-groups]
 dev = [
-    "numpy>=2.5.1",
     "pytest>=9.1.1",
 ]
 
