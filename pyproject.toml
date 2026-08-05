@@ -1,7 +1,7 @@
 [project]
 name = "torchpsort"
 version = "0.1.8"
-description = "Fast, differentiable sorting in pure PyTorch without C++ or CUDA"
+description = "Fast, differentiable sorting and ranking without custom C++ or CUDA extensions"
 readme = "README.md"
 authors = [
     {name = "RektPunk", email = "rektpunk@gmail.com"},
