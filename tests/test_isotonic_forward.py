@@ -5,9 +5,9 @@ from torch.testing import assert_close
 
 from torchpsort.isotonic.forward import (
     _isotonic_kl_forward_chunked,
-    _isotonic_kl_forward_streaming,
+    _isotonic_kl_forward_numba,
     _isotonic_l2_forward_chunked,
-    _isotonic_l2_forward_streaming,
+    _isotonic_l2_forward_numba,
     isotonic_kl_forward,
     isotonic_l2_forward,
 )
@@ -77,14 +77,14 @@ def test_l2_forward_constant():
 def test_l2_forward_equal_each_other():
     random_samples = torch.randn(100, 20, dtype=torch.double)
     sol1 = _isotonic_l2_forward_chunked(random_samples)
-    sol2 = _isotonic_l2_forward_streaming(random_samples)
+    sol2 = _isotonic_l2_forward_numba(random_samples)
     assert_close(sol1, sol2)
 
 
 def test_l2_forward_large_sequence_chunking():
     random_samples = torch.randn(10, 1000, dtype=torch.double)
     sol1 = _isotonic_l2_forward_chunked(random_samples)
-    sol2 = _isotonic_l2_forward_streaming(random_samples)
+    sol2 = _isotonic_l2_forward_numba(random_samples)
     assert_close(sol1, sol2)
 
 
@@ -170,7 +170,7 @@ def test_kl_forward_equal_each_other():
     random_samples = torch.randn(100, 20, dtype=torch.double)
     w = torch.zeros_like(random_samples)
     sol1 = _isotonic_kl_forward_chunked(random_samples, w)
-    sol2 = _isotonic_kl_forward_streaming(random_samples, w)
+    sol2 = _isotonic_kl_forward_numba(random_samples, w)
     assert_close(sol1, sol2)
 
 
@@ -178,5 +178,5 @@ def test_kl_forward_with_non_trivial_w():
     y = torch.randn(50, 100, dtype=torch.double)
     w = torch.randn(50, 100, dtype=torch.double)
     sol1 = _isotonic_kl_forward_chunked(y, w)
-    sol2 = _isotonic_kl_forward_streaming(y, w)
+    sol2 = _isotonic_kl_forward_numba(y, w)
     assert_close(sol1, sol2)

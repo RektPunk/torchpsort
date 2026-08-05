@@ -1,19 +1,13 @@
 from functools import lru_cache
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from ._numba import kl_forward, l2_forward
+
 _TARGET_CHUNK_BYTES = 64 * 1024 * 1024
-
-
-@lru_cache(maxsize=16)
-def _get_counts(
-    device: torch.device,
-    dtype: torch.dtype,
-    p: int,
-) -> Tensor:
-    return torch.arange(p, 0, -1, device=device, dtype=dtype)
 
 
 @lru_cache(maxsize=16)
@@ -137,66 +131,30 @@ def _isotonic_kl_forward_chunked(x: Tensor, w: Tensor) -> Tensor:
     return sol
 
 
-def _isotonic_l2_forward_streaming(x: Tensor) -> Tensor:
-    _, p = x.shape
-    device = x.device
-    dtype = x.dtype
-    sol = torch.full_like(x, -float("inf"))
-
-    # Compute prefix sums for interval sum queries
-    x_cumsum = F.pad(torch.cumsum(x, dim=1), (1, 0))
-
-    # Interval lengths for a fixed right endpoint k
-    counts = _get_counts(device, dtype, p)
-    for k in range(p):
-        # Compute interval means ending at k
-        interval_values = x_cumsum[:, (k + 1) : (k + 2)] - x_cumsum[:, : (k + 1)]
-        count_jk = counts[(p - k - 1) :]
-        interval_values.div_(count_jk)
-
-        # Prefix minimums: V_k[b, i] = min_{j <= i} interval_values[b, j]
-        prefix_min = torch.cummin(interval_values, dim=1)[0]
-
-        # Suffix maximums: sol[b, i] = max_{k >= i} prefix_min[b, i]
-        torch.maximum(sol[:, : (k + 1)], prefix_min, out=sol[:, : (k + 1)])
-
-    return sol
+def _isotonic_l2_forward_numba(x: Tensor) -> Tensor:
+    x_np = x.detach().contiguous().cpu().numpy()
+    sol_np = np.empty_like(x_np)
+    l2_forward(x_np, sol_np)
+    return torch.from_numpy(sol_np)
 
 
-def _isotonic_kl_forward_streaming(x: Tensor, w: Tensor) -> Tensor:
-    _, p = x.shape
-    sol = torch.full_like(x, -float("inf"))
-
-    # Running log-sum-exp values for intervals ending at current k
-    lse_x = x.clone()
-    lse_w = w.clone()
-    for k in range(p):
-        if k > 0:
-            # Update log-sum-exp values for intervals ending at k
-            torch.logaddexp(lse_x[:, :k], x[:, k : (k + 1)], out=lse_x[:, :k])
-            torch.logaddexp(lse_w[:, :k], w[:, k : (k + 1)], out=lse_w[:, :k])
-
-        # Compute interval objective values: (batch_size, (k + 1))
-        interval_values = lse_x[:, : (k + 1)] - lse_w[:, : (k + 1)]
-
-        # Prefix minimums: prefix_min[b, i] = min_{j <= i} interval_values[b, j]
-        prefix_min = torch.cummin(interval_values, dim=1)[0]
-
-        # Suffix maximums: sol[b, i] = max_{k >= i} prefix_min[b, i]
-        torch.maximum(sol[:, : (k + 1)], prefix_min, out=sol[:, : (k + 1)])
-
-    return sol
+def _isotonic_kl_forward_numba(x: Tensor, w: Tensor) -> Tensor:
+    x_np = x.detach().contiguous().cpu().numpy()
+    w_np = w.detach().contiguous().cpu().numpy()
+    sol_np = np.empty_like(x_np)
+    kl_forward(x_np, w_np, sol_np)
+    return torch.from_numpy(sol_np)
 
 
 def isotonic_l2_forward(x: Tensor) -> Tensor:
     if x.device.type == "cpu":
-        return _isotonic_l2_forward_streaming(x)
+        return _isotonic_l2_forward_numba(x)
 
     return _isotonic_l2_forward_chunked(x)
 
 
 def isotonic_kl_forward(x: Tensor, w: Tensor) -> Tensor:
     if x.device.type == "cpu":
-        return _isotonic_kl_forward_streaming(x, w)
+        return _isotonic_kl_forward_numba(x, w)
 
     return _isotonic_kl_forward_chunked(x, w)
