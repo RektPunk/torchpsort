@@ -5,8 +5,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from ._numba import kl_forward as kl_forward_numba
-from ._numba import l2_forward as l2_forward_numba
+from ._numba import kl_forward, l2_forward
 
 _TARGET_CHUNK_BYTES = 64 * 1024 * 1024
 
@@ -135,7 +134,7 @@ def _isotonic_kl_forward_chunked(x: Tensor, w: Tensor) -> Tensor:
 def _isotonic_l2_forward_numba(x: Tensor) -> Tensor:
     x_np = x.detach().contiguous().cpu().numpy()
     sol_np = np.empty_like(x_np)
-    l2_forward_numba(x_np, sol_np)
+    l2_forward(x_np, sol_np)
     return torch.from_numpy(sol_np)
 
 
@@ -143,7 +142,7 @@ def _isotonic_kl_forward_numba(x: Tensor, w: Tensor) -> Tensor:
     x_np = x.detach().contiguous().cpu().numpy()
     w_np = w.detach().contiguous().cpu().numpy()
     sol_np = np.empty_like(x_np)
-    kl_forward_numba(x_np, w_np, sol_np)
+    kl_forward(x_np, w_np, sol_np)
     return torch.from_numpy(sol_np)
 
 
