@@ -12,4 +12,4 @@ pip install torchpsort
 ```
 
 > [!NOTE]
-> The CPU forward implementation uses [Numba](https://numba.pydata.org/) for JIT compilation. Numba is installed automatically as a dependency of `torchpsort`. On CUDA tensors, the forward pass uses a separate chunked GPU implementation instead.
+> The CPU forward implementation uses [Numba](https://numba.pydata.org/) for JIT compilation like [fast-soft-sort](https://github.com/google-research/fast-soft-sort). Numba is installed automatically as a dependency of `torchpsort`. On CUDA tensors, the forward pass uses a separate chunked GPU implementation instead.
