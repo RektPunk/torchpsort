@@ -5,7 +5,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from .kernels import kl_forward_numba, l2_forward_numba
+from ._numba import kl_forward as kl_forward_numba
+from ._numba import l2_forward as l2_forward_numba
 
 _TARGET_CHUNK_BYTES = 64 * 1024 * 1024
 
